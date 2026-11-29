@@ -197,10 +197,13 @@ function updEntry() {
 const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
 async function enterFS() {
   const el = document.documentElement, f = el.requestFullscreen || el.webkitRequestFullscreen;
-  if (!f) throw 0;
+  if (!f) throw 'NOFS';   // 이 브라우저(앱)는 전체화면 기능 자체가 없음
   await f.call(el); await new Promise(r => setTimeout(r, 100));
   if (!fsEl()) throw 0;
 }
+const fsMsg = e => e === 'NOFS'
+  ? '이 브라우저(카카오톡·네이버 등 앱 안의 화면 포함)는 전체화면을 지원하지 않습니다.\nChrome(안드로이드)·Safari(아이패드)에서 주소를 직접 열어 주세요.'
+  : '전체화면으로 바뀌지 않았습니다.\n주소창 근처에 허용 안내가 뜨면 [허용]을 누르고, 평가 시작하기를 다시 눌러 주세요.';
 function exitFS() { try { (document.exitFullscreen || document.webkitExitFullscreen).call(document); } catch (e) {} }
 
 /* ── 입장 ── */
@@ -221,7 +224,7 @@ $('go').onclick = async () => {
     return;
   }
   $('go').disabled = true; err('확인 중…');
-  try { await enterFS(); } catch (e) { err('전체화면을 허용해야 시작할 수 있습니다.'); return updEntry(); }
+  try { await enterFS(); } catch (e) { err(fsMsg(e)); return updEntry(); }
   let j;
   try { j = await api({action:'start', id:EXAM, sid, name, pin}); }
   catch (e) { exitFS(); err('서버 연결 실패. 다시 시도하세요.'); return updEntry(); }
@@ -266,7 +269,7 @@ async function resumeGo() {
     return;
   }
   $('go').disabled = true; err('확인 중…');
-  try { await enterFS(); } catch (e) { err('전체화면을 허용해야 시작할 수 있습니다.'); return; }
+  try { await enterFS(); } catch (e) { err(fsMsg(e)); return; }
   let j;
   try { j = await api({action:'resume', id:EXAM, r:RES}); }
   catch (e) { exitFS(); err('서버 연결 실패. 다시 시도하세요.'); return; }
