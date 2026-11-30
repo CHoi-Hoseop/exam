@@ -145,9 +145,9 @@ body.kb #pad{height:60vh}   /* 키보드가 올라와도 마지막 칸까지 스
 const API_URL = 'https://script.google.com/macros/s/AKfycbywLyrrZjUaalJDb2GmoGvuD4u2xEosHvzoAuem3lvVJykjyc470WCgYjoR2mmmPdisPA/exec';
 
 /* ── 이탈 경고 설정 ──
-   MAXV: 경고 허용 횟수(이 횟수까지는 경고, 그다음 이탈은 즉시 자동 제출·잠금). Code.gs의 MAXV와 같은 값으로 맞출 것.
-   WARN_SEC: 경고 순서별 복귀 제한 시간(초). 개수는 MAXV와 같게. */
-const MAXV = 2, WARN_SEC = [10, 5];
+   MAXV: 경고 허용 횟수. 시험마다 [시험설정] N열에서 정하며 서버가 알려 줍니다(비우면 1회). 이 횟수까지는 경고, 그다음 이탈은 즉시 자동 제출·잠금.
+   WARN_SEC: 경고 순서별 복귀 제한 시간(초). 1번째 10초, 2번째 5초 (1회짜리 시험은 10초만 사용). */
+let MAXV = 1; const WARN_SEC = [10, 5];
 
 const $ = i => document.getElementById(i);
 const EXAM = new URLSearchParams(location.search).get('id');
@@ -160,8 +160,11 @@ const CODES = {NOEXAM:'존재하지 않는 시험입니다.',FORM:'학번·이�
   RCODE:'이어쓰기 코드가 올바르지 않거나 이미 사용되었습니다. 교사에게 새 QR을 받으세요.',DONE:'이미 제출을 완료해서 이어쓸 수 없습니다.',
   LOCKED:'화면 이탈 횟수를 초과해 잠긴 답안입니다. 교사에게 문의하세요.',TOKEN:'이어쓰기 정보가 만료되었습니다. 교사에게 문의하세요.'};
 
-$('rule').textContent = '시작하면 전체화면으로 전환됩니다. 전체화면 해제·화면 전환·분할화면 등 이탈은 감지되며, 경고 ' + MAXV + '회(' +
-  WARN_SEC.map((s, i) => (i + 1) + '번째 ' + s + '초').join(', ') + ' 안에 복귀) 후 다음 이탈에는 즉시 자동 제출·잠금됩니다.';
+function setRule() {   // 입장 화면 안내문 (시험별 경고 횟수 반영)
+  const ws = Array.from({length: MAXV}, (_, i) => WARN_SEC[i] || WARN_SEC[WARN_SEC.length - 1]);
+  $('rule').textContent = '시작하면 전체화면으로 전환됩니다. 전체화면 해제·화면 전환·분할화면 등 이탈은 감지되며, 경고 ' + MAXV + '회' +
+    (MAXV > 1 ? '(' + ws.map((s, i) => (i + 1) + '번째 ' + s + '초').join(', ') + ' 안에 복귀)' : '(' + ws[0] + '초 안에 복귀)') + ' 후 다음 이탈에는 즉시 자동 제출·잠금됩니다.';
+}
 
 /* ── 학번: 학년·반·번호 선택 → 4자리 학번으로 자동 조합 (예: 2학년 3반 5번 → 2305) ── */
 const fill = (id, ph, from, to, suf) => {
@@ -200,6 +203,7 @@ let cfg = null, entryTimer = null;
     const j = await (await fetch(API_URL + '?action=info&id=' + encodeURIComponent(EXAM))).json();
     if (!j.ok) return $('loadMsg').textContent = CODES[j.code] || '시험 정보를 불러올 수 없습니다.';
     cfg = j; sync(j.now); $('title').textContent = j.title; show('v-entry');
+    MAXV = [1, 2, 3].includes(Number(j.maxv)) ? Number(j.maxv) : 1; setRule();   // 시험별 경고 횟수 (서버 미응답이면 1회)
     if (!RES) {   // 이 태블릿에서 3시간 안에 작성하던 답안이 있으면 이어쓰기 화면
       try { const s = JSON.parse(localStorage.getItem('exam_' + EXAM) || 'null'); if (s && Date.now() - s.t < 10800000) REJ = s; } catch (e) {}
       try { const c = Number(localStorage.getItem(camKey()) || 0); if (REJ && c && Date.now() - c < 10800000) CAMF = true; } catch (e) {}
