@@ -119,8 +119,8 @@ body.kb #pad{height:60vh}   /* 키보드가 올라와도 마지막 칸까지 스
 
 <div id="ov" class="overlay hide">
   <h2>⚠ 평가 화면을 벗어났습니다</h2>
-  <p>5초 안에 아래 버튼을 눌러 복귀하세요.<br>시간이 지나거나 다시 이탈하면 즉시 자동 제출·잠금됩니다.</p>
-  <div id="cnt">5</div>
+  <p>10초 안에 화면 아무 곳이나 탭하면 복귀합니다.<br>시간이 지나거나 다시 이탈하면 즉시 자동 제출·잠금됩니다.</p>
+  <div id="cnt">10</div>
   <p id="ovmsg"></p>
   <button id="back">시험 화면으로 복귀</button>
 </div>
@@ -475,14 +475,14 @@ function leave(why) {
   busy = true; v++; notes.push('이탈' + v + ': ' + why);   // busy: 복귀 전까지 중복 이벤트 무시
   if (v >= 2) return finish('이탈강제');
   $('ovmsg').textContent = ''; $('ov').classList.remove('hide');
-  dl = performance.now() + 5000; tickOv(); ovT = setInterval(tickOv, 100);
+  dl = performance.now() + 10000; tickOv(); ovT = setInterval(tickOv, 100);
 }
 function tickOv() {
   const r = Math.ceil((dl - performance.now()) / 1000);
   if (r <= 0) { clearInterval(ovT); return finish('이탈강제'); }
   $('cnt').textContent = r;
 }
-$('back').onclick = async () => {
+$('ov').onclick = async () => {
   if (performance.now() > dl) return;
   try { await enterFS(); } catch (e) { return $('ovmsg').textContent = '전체화면 복귀 실패. 다시 눌러 주세요.'; }
   clearInterval(ovT); $('ov').classList.add('hide'); $('warn').classList.remove('hide');
