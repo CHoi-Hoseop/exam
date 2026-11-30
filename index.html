@@ -144,7 +144,7 @@ const EXAM = new URLSearchParams(location.search).get('id');
 const RES = new URLSearchParams(location.search).get('r');   // 이어쓰기 코드 (교사가 보여 주는 QR에 들어 있음)
 const CODES = {NOEXAM:'존재하지 않는 시험입니다.',FORM:'학번·이름 형식을 확인하세요.',NOT_OPEN:'아직 시작 전입니다.',CLOSED:'마감되었습니다.',
   PIN:'입장 PIN이 올바르지 않습니다.',DUP:'이미 제출 기록이 있어 다시 응시할 수 없습니다.',ENTERED:'이미 입장 기록이 있습니다. 교사에게 문의하세요.',
-  RCODE:'이어쓰기 코드가 올바르지 않습니다. 교사에게 QR을 다시 받으세요.',DONE:'이미 제출을 완료해서 이어쓸 수 없습니다.'};
+  RCODE:'이어쓰기 코드가 올바르지 않거나 이미 사용되었습니다. 교사에게 새 QR을 받으세요.',DONE:'이미 제출을 완료해서 이어쓸 수 없습니다.'};
 
 /* ── 학번: 학년·반·번호 선택 → 4자리 학번으로 자동 조합 (예: 2학년 3반 5번 → 2305) ── */
 const fill = (id, ph, from, to, suf) => {
