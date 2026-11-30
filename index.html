@@ -147,9 +147,11 @@ const API_URL = 'https://script.google.com/macros/s/AKfycbywLyrrZjUaalJDb2GmoGvu
 const $ = i => document.getElementById(i);
 const EXAM = new URLSearchParams(location.search).get('id');
 const RES = new URLSearchParams(location.search).get('r');   // 이어쓰기 코드 (교사가 보여 주는 QR에 들어 있음)
+let REJ = null;   // 이 태블릿에서 작성 중이던 학생 정보 (새로고침·튕김 대비)
 const CODES = {NOEXAM:'존재하지 않는 시험입니다.',FORM:'학번·이름 형식을 확인하세요.',NOT_OPEN:'아직 시작 전입니다.',CLOSED:'마감되었습니다.',
   PIN:'입장 PIN이 올바르지 않습니다.',DUP:'이미 제출 기록이 있어 다시 응시할 수 없습니다.',ENTERED:'이미 입장 기록이 있습니다. 교사에게 문의하세요.',
-  RCODE:'이어쓰기 코드가 올바르지 않거나 이미 사용되었습니다. 교사에게 새 QR을 받으세요.',DONE:'이미 제출을 완료해서 이어쓸 수 없습니다.'};
+  RCODE:'이어쓰기 코드가 올바르지 않거나 이미 사용되었습니다. 교사에게 새 QR을 받으세요.',DONE:'이미 제출을 완료해서 이어쓸 수 없습니다.',
+  LOCKED:'화면 이탈 2회로 잠긴 답안입니다. 교사에게 문의하세요.',TOKEN:'이어쓰기 정보가 만료되었습니다. 교사에게 문의하세요.'};
 
 /* ── 학번: 학년·반·번호 선택 → 4자리 학번으로 자동 조합 (예: 2학년 3반 5번 → 2305) ── */
 const fill = (id, ph, from, to, suf) => {
@@ -188,8 +190,12 @@ let cfg = null, entryTimer = null;
     const j = await (await fetch(API_URL + '?action=info&id=' + encodeURIComponent(EXAM))).json();
     if (!j.ok) return $('loadMsg').textContent = CODES[j.code] || '시험 정보를 불러올 수 없습니다.';
     cfg = j; sync(j.now); $('title').textContent = j.title; show('v-entry');
+    if (!RES) {   // 이 태블릿에서 3시간 안에 작성하던 답안이 있으면 이어쓰기 화면
+      try { const s = JSON.parse(localStorage.getItem('exam_' + EXAM) || 'null'); if (s && Date.now() - s.t < 10800000) REJ = s; } catch (e) {}
+    }
     entryTimer = setInterval(updEntry, 500); updEntry();
     if (RES) setResumeUi();
+    else if (REJ) setRejoinUi();
   } catch (e) { $('loadMsg').textContent = '서버 연결 실패. 네트워크 확인 후 새로고침하세요.'; }
 })();
 
@@ -199,7 +205,7 @@ function winFor() {   // 학생이 고른 학년·반에 맞는 시간 (없으�
 }
 function updEntry() {
   const n = now(), st = $('status'), go = $('go'), w = winFor();
-  if (RES) { st.textContent = '이어쓰기'; go.disabled = false; return; }   // 반·시간 확인은 서버가 함
+  if (RES || REJ) { st.textContent = '이어쓰기'; go.disabled = false; return; }   // 반·시간 확인은 서버가 함
   if (cfg.sched && Object.keys(cfg.sched).length && !($('sg').value && $('sc').value)) { st.textContent = '학년·반을 선택하면 시간이 표시됩니다'; go.disabled = true; }
   else if (w.open && n < w.open) { st.textContent = '오픈까지 ' + fmt(w.open - n); go.disabled = true; }
   else if (w.close && n > w.close) { st.textContent = '마감되었습니다.'; go.disabled = true; }
@@ -226,7 +232,7 @@ let ds = null, dsLast = '', dsBusy = false;   // 10초 자동 저장 타이머·
 const err = m => $('err').textContent = m;
 
 $('go').onclick = async () => {
-  if (RES) return resumeGo();   // 교사가 보여 준 이어쓰기 QR로 접속한 경우
+  if (RES || REJ) return resumeGo();   // 이어쓰기 QR 또는 같은 태블릿 재접속
   if (!$('sg').value || !$('sc').value || !$('sn').value) return err('학년·반·번호를 모두 선택하세요.');
   const sid = $('sg').value + $('sc').value + $('sn').value.padStart(2, '0'), name = $('nm').value.trim(), pin = $('pin').value.trim();
   if (!name) return err('이름을 입력하세요.');
@@ -248,10 +254,11 @@ $('go').onclick = async () => {
 function begin(j, sid, name) {   // 입장·이어쓰기 공통: 문제 화면을 열고 10초 자동 저장 시작
   clearInterval(entryTimer);
   user = {sid, name, token:j.token}; sync(j.now); closeMs = j.closeMs;
+  try { localStorage.setItem('exam_' + EXAM, JSON.stringify({sid, name, token:j.token, t:Date.now()})); } catch (e) {}   // 새로고침·튕김 대비
   render(j);
   if (j.draft) restore(j.draft);
   $('who').textContent = sid + ' ' + name;
-  show('v-exam'); started = true; setTimeout(() => armed = true, 800);
+  show('v-exam'); started = true; setTimeout(() => armed = true, 2000);   // 전체화면 전환 직후 깜빡임은 이탈로 보지 않음
   tm = setInterval(tick, 250); tick();
   ds = setInterval(saveDraft, 10000);
 }
@@ -283,11 +290,30 @@ async function resumeGo() {
   }
   $('go').disabled = true; err('확인 중…');
   try { await enterFS(); } catch (e) { err(fsMsg(e)); return; }
+  const req = RES ? {action:'resume', id:EXAM, r:RES} : {action:'rejoin', id:EXAM, sid:REJ.sid, name:REJ.name, token:REJ.token};
   let j;
-  try { j = await api({action:'resume', id:EXAM, r:RES}); }
+  try { j = await api(req); }
   catch (e) { exitFS(); err('서버 연결 실패. 다시 시도하세요.'); return; }
-  if (!j.ok) { exitFS(); err(CODES[j.code] || '오류(' + j.code + ')'); return; }
+  if (!j.ok) {
+    exitFS();
+    const m = CODES[j.code] || '오류(' + j.code + ')';
+    if (REJ) { clearRejoin(); err(m + '\n처음 입장 화면으로 돌아왔습니다.'); } else err(m);
+    return;
+  }
   begin(j, j.sid, j.name);
+}
+function setRejoinUi() {   // 같은 태블릿에서 새로고침·튕김 후 다시 열었을 때
+  document.querySelector('.row3').classList.add('hide');
+  $('go').textContent = '이어서 작성하기';
+  err(REJ.sid + ' ' + REJ.name + ' 학생이 작성하던 답안이 있습니다.\n본인이면 아래 버튼을 누르세요. (화면 이탈 경고 1회를 사용한 것으로 기록됩니다)');
+  const b = document.createElement('button'); b.id = 'notme'; b.className = 'sub'; b.style.cssText = 'width:100%;margin-top:8px';
+  b.textContent = '본인이 아니에요 (처음부터 입장)'; b.onclick = clearRejoin; $('go').after(b);
+}
+function clearRejoin() {   // 이어쓰기 정보를 지우고 처음 입장 화면으로
+  try { localStorage.removeItem('exam_' + EXAM); } catch (e) {}
+  REJ = null; err('');
+  document.querySelector('.row3').classList.remove('hide');
+  $('go').textContent = '평가 시작하기'; if ($('notme')) $('notme').remove(); updEntry();
 }
 function restore(dr) {   // 저장된 답안·사진·이탈 기록 복원
   (dr.a || []).forEach((s, i) => { if (tas[i] && tas[i].restore) tas[i].restore(String(s || '')); });
@@ -440,13 +466,16 @@ async function camPerm() {
   const s = await navigator.mediaDevices.getUserMedia({video: true, audio: false});
   s.getTracks().forEach(t => t.stop());
 }
+let camOpening = false;   // 카메라를 켜는 동안(권한 창 등)은 창 이탈로 보지 않음
 async function openCam(i) {
   if (locked) return;
   camQ = i; $('cammsg').textContent = ''; $('cam').classList.remove('hide');
+  camOpening = true;
   try {
-    camStream = await navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}, width: {ideal: 1920}}, audio: false});
+    camStream = await navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}, width: {ideal: 1280}}, audio: false});   // 해상도를 낮춰 튕김 방지
     $('camv').srcObject = camStream;
   } catch (e) { $('cammsg').textContent = '카메라를 열 수 없습니다. 권한을 확인하세요.'; }
+  setTimeout(() => camOpening = false, 1500);
 }
 function closeCam() {
   if (camStream) { camStream.getTracks().forEach(t => t.stop()); camStream = null; }
@@ -492,9 +521,11 @@ const fsChange = () => { if (!fsEl()) leave('전체화면 해제'); };
 document.addEventListener('fullscreenchange', fsChange);
 document.addEventListener('webkitfullscreenchange', fsChange);
 document.addEventListener('visibilitychange', () => { if (document.hidden) leave('탭 전환/홈 이동'); });
-window.addEventListener('blur', () => leave('분할화면/팝업 등 창 이탈'));
-window.addEventListener('pagehide', () => {   // 새로고침·닫기: 현재 답안을 강제 제출
-  if (!started || locked) return; locked = true;
+window.addEventListener('blur', () => { if (!camOpening) leave('분할화면/팝업 등 창 이탈'); });
+window.addEventListener('pagehide', () => {   // 새로고침·닫기: 현재 답안을 제출해 두고, 같은 태블릿에서 다시 열면 이어쓰기
+  if (!started) return;
+  if (locked) { if (payload && !window._sent) navigator.sendBeacon(API_URL, JSON.stringify(payload)); return; }   // 제출 전송 중에 닫혀도 한 번 더 보냄
+  locked = true;
   notes.push('페이지 이탈/새로고침');
   navigator.sendBeacon(API_URL, JSON.stringify(mk('이탈강제')));
 });
@@ -530,6 +561,8 @@ if (window.visualViewport) visualViewport.addEventListener('resize', () => {   /
   if (a && a.tagName === 'TEXTAREA') setTimeout(() => a.scrollIntoView({block: 'center'}), 120);
 });
 function done() {
+  window._sent = true;
+  try { localStorage.removeItem('exam_' + EXAM); } catch (e) {}   // 제출이 끝나면 이 태블릿의 이어쓰기 정보 삭제
   exitFS();
   $('endmsg').textContent = {정상:'제출이 완료되었습니다. 수고했습니다.',
     마감자동:'마감 시간이 되어 작성 내용이 자동 제출되었습니다.',
