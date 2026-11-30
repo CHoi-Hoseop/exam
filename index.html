@@ -177,9 +177,10 @@ let cfg = null, entryTimer = null;
 (async () => {
   const QR = new URLSearchParams(location.search).get('qr');
   if (QR) {   // 교사용: 이어쓰기 QR을 크게 보여 주는 화면
-    if (QR.indexOf(location.origin + location.pathname + '?') !== 0 || !/[?&]r=/.test(QR)) return $('loadMsg').textContent = '올바르지 않은 QR 주소입니다.';
+    let qu = null; try { qu = new URL(QR); } catch (e) {}
+    if (!qu || qu.host.toLowerCase() !== location.host.toLowerCase() || qu.pathname.toLowerCase() !== location.pathname.toLowerCase() || !qu.searchParams.get('r')) return $('loadMsg').textContent = '올바르지 않은 QR 주소입니다.';
     $('qrwho').textContent = new URLSearchParams(location.search).get('n') || '';
-    $('qrimg').src = 'https://api.qrserver.com/v1/create-qr-code/?size=600x600&margin=10&data=' + encodeURIComponent(QR);
+    $('qrimg').src = 'https://api.qrserver.com/v1/create-qr-code/?size=600x600&margin=10&data=' + encodeURIComponent(qu.href);
     return show('v-qr');
   }
   if (!EXAM) return $('loadMsg').textContent = '주소에 시험 ID가 없습니다. 교사가 안내한 QR/주소로 접속하세요.';
