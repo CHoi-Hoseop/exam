@@ -80,7 +80,7 @@ body.kb #pad{height:60vh}   /* 키보드가 올라와도 마지막 칸까지 스
     </div>
     <div class="err" id="err"></div>
     <button id="go">평가 시작하기</button>
-    <p class="muted" style="margin-top:12px">시작하면 전체화면으로 전환됩니다. 전체화면 해제·화면 전환·분할화면 등 이탈은 감지되며, 1회 경고 후 2회째에는 즉시 자동 제출·잠금됩니다.</p>
+    <p class="muted" id="rule" style="margin-top:12px"></p>
   </div>
 </div>
 
@@ -88,7 +88,7 @@ body.kb #pad{height:60vh}   /* 키보드가 올라와도 마지막 칸까지 스
   <div id="bar">
     <div id="who"></div>
     <span id="saved" class="muted" style="color:#c9ceff"></span>
-    <span id="warn" class="hide">경고 1/1회 사용됨</span>
+    <span id="warn" class="hide">경고 0/2회 사용됨</span>
     <div>남은 시간 <b id="rem">--:--</b></div>
   </div>
   <div class="wrap">
@@ -119,7 +119,7 @@ body.kb #pad{height:60vh}   /* 키보드가 올라와도 마지막 칸까지 스
 
 <div id="ov" class="overlay hide">
   <h2>⚠ 평가 화면을 벗어났습니다</h2>
-  <p>10초 안에 화면 아무 곳이나 탭하면 복귀합니다.<br>시간이 지나거나 다시 이탈하면 즉시 자동 제출·잠금됩니다.</p>
+  <p id="ovtxt"></p>
   <div id="cnt">10</div>
   <p id="ovmsg"></p>
   <button id="back">시험 화면으로 복귀</button>
@@ -144,14 +144,24 @@ body.kb #pad{height:60vh}   /* 키보드가 올라와도 마지막 칸까지 스
 // ★ Apps Script 웹앱 배포 URL을 한 번만 붙여 넣으세요 (시험마다 수정 불필요)
 const API_URL = 'https://script.google.com/macros/s/AKfycbywLyrrZjUaalJDb2GmoGvuD4u2xEosHvzoAuem3lvVJykjyc470WCgYjoR2mmmPdisPA/exec';
 
+/* ── 이탈 경고 설정 ──
+   MAXV: 경고 허용 횟수(이 횟수까지는 경고, 그다음 이탈은 즉시 자동 제출·잠금). Code.gs의 MAXV와 같은 값으로 맞출 것.
+   WARN_SEC: 경고 순서별 복귀 제한 시간(초). 개수는 MAXV와 같게. */
+const MAXV = 2, WARN_SEC = [10, 5];
+
 const $ = i => document.getElementById(i);
 const EXAM = new URLSearchParams(location.search).get('id');
 const RES = new URLSearchParams(location.search).get('r');   // 이어쓰기 코드 (교사가 보여 주는 QR에 들어 있음)
+const camKey = () => 'cam_' + EXAM;   // 카메라가 켜져 있는 동안 표시해 두는 값 (튕김 추정용)
 let REJ = null;   // 이 태블릿에서 작성 중이던 학생 정보 (새로고침·튕김 대비)
+let CAMF = false; // 이전에 카메라가 켜진 채 끝났는지(=카메라 사용 중 튕김 추정)
 const CODES = {NOEXAM:'존재하지 않는 시험입니다.',FORM:'학번·이름 형식을 확인하세요.',NOT_OPEN:'아직 시작 전입니다.',CLOSED:'마감되었습니다.',
   PIN:'입장 PIN이 올바르지 않습니다.',DUP:'이미 제출 기록이 있어 다시 응시할 수 없습니다.',ENTERED:'이미 입장 기록이 있습니다. 교사에게 문의하세요.',
   RCODE:'이어쓰기 코드가 올바르지 않거나 이미 사용되었습니다. 교사에게 새 QR을 받으세요.',DONE:'이미 제출을 완료해서 이어쓸 수 없습니다.',
-  LOCKED:'화면 이탈 2회로 잠긴 답안입니다. 교사에게 문의하세요.',TOKEN:'이어쓰기 정보가 만료되었습니다. 교사에게 문의하세요.'};
+  LOCKED:'화면 이탈 횟수를 초과해 잠긴 답안입니다. 교사에게 문의하세요.',TOKEN:'이어쓰기 정보가 만료되었습니다. 교사에게 문의하세요.'};
+
+$('rule').textContent = '시작하면 전체화면으로 전환됩니다. 전체화면 해제·화면 전환·분할화면 등 이탈은 감지되며, 경고 ' + MAXV + '회(' +
+  WARN_SEC.map((s, i) => (i + 1) + '번째 ' + s + '초').join(', ') + ' 안에 복귀) 후 다음 이탈에는 즉시 자동 제출·잠금됩니다.';
 
 /* ── 학번: 학년·반·번호 선택 → 4자리 학번으로 자동 조합 (예: 2학년 3반 5번 → 2305) ── */
 const fill = (id, ph, from, to, suf) => {
@@ -192,6 +202,7 @@ let cfg = null, entryTimer = null;
     cfg = j; sync(j.now); $('title').textContent = j.title; show('v-entry');
     if (!RES) {   // 이 태블릿에서 3시간 안에 작성하던 답안이 있으면 이어쓰기 화면
       try { const s = JSON.parse(localStorage.getItem('exam_' + EXAM) || 'null'); if (s && Date.now() - s.t < 10800000) REJ = s; } catch (e) {}
+      try { const c = Number(localStorage.getItem(camKey()) || 0); if (REJ && c && Date.now() - c < 10800000) CAMF = true; } catch (e) {}
     }
     entryTimer = setInterval(updEntry, 500); updEntry();
     if (RES) setResumeUi();
@@ -228,8 +239,16 @@ function exitFS() { try { (document.exitFullscreen || document.webkitExitFullscr
 /* ── 입장 ── */
 let user = null, started = false, armed = false, locked = false, busy = false, picking = false;
 let closeMs = null, tm = null, v = 0, notes = [], payload = null;
+let pasteN = 0, bigN = 0, lastPaste = 0;   // 붙여넣기 시도·한꺼번에 입력된 횟수 (비고에 기록)
 let ds = null, dsLast = '', dsBusy = false;   // 10초 자동 저장 타이머·마지막으로 저장한 내용·전송 중 여부
 const err = m => $('err').textContent = m;
+const showWarn = () => { $('warn').textContent = '경고 ' + v + '/' + MAXV + '회 사용됨'; $('warn').classList.remove('hide'); };
+const noteStr = () => {   // 비고: 이탈·튕김 기록 + 붙여넣기 요약
+  const a = notes.slice();
+  if (pasteN) a.push('붙여넣기·드롭 시도 ' + pasteN + '회(차단됨)');
+  if (bigN) a.push('한꺼번에 입력(20자 초과) ' + bigN + '회(되돌림)');
+  return a.join(' / ');
+};
 
 $('go').onclick = async () => {
   if (RES || REJ) return resumeGo();   // 이어쓰기 QR 또는 같은 태블릿 재접속
@@ -255,6 +274,7 @@ function begin(j, sid, name) {   // 입장·이어쓰기 공통: 문제 화면�
   clearInterval(entryTimer);
   user = {sid, name, token:j.token}; sync(j.now); closeMs = j.closeMs;
   try { localStorage.setItem('exam_' + EXAM, JSON.stringify({sid, name, token:j.token, t:Date.now()})); } catch (e) {}   // 새로고침·튕김 대비
+  try { localStorage.removeItem(camKey()); } catch (e) {}   // 새로 시작했으니 이전 카메라 표시는 지움
   render(j);
   if (j.draft) restore(j.draft);
   $('who').textContent = sid + ' ' + name;
@@ -267,7 +287,7 @@ function begin(j, sid, name) {   // 입장·이어쓰기 공통: 문제 화면�
 const PH = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="#eef0ff"/><text x="50" y="56" font-size="13" text-anchor="middle" fill="#5b5bf0">저장된 사진</text></svg>');
 async function saveDraft() {   // 바뀐 내용이 있을 때만 현재 답안을 서버에 임시저장
   if (!started || locked || dsBusy || !user) return;
-  const o = {action:'draft', id:EXAM, sid:user.sid, token:user.token, answers:tas.map(t => t.value), photos:photos.map(a => a.map(x => x.fid)), note:notes.join(' / '), v};
+  const o = {action:'draft', id:EXAM, sid:user.sid, token:user.token, answers:tas.map(t => t.value), photos:photos.map(a => a.map(x => x.fid)), note:noteStr(), v};
   const s = JSON.stringify(o); if (s === dsLast) return;
   dsBusy = true;
   try {
@@ -290,7 +310,7 @@ async function resumeGo() {
   }
   $('go').disabled = true; err('확인 중…');
   try { await enterFS(); } catch (e) { err(fsMsg(e)); return; }
-  const req = RES ? {action:'resume', id:EXAM, r:RES} : {action:'rejoin', id:EXAM, sid:REJ.sid, name:REJ.name, token:REJ.token};
+  const req = RES ? {action:'resume', id:EXAM, r:RES} : {action:'rejoin', id:EXAM, sid:REJ.sid, name:REJ.name, token:REJ.token, cam:CAMF ? 1 : 0};
   let j;
   try { j = await api(req); }
   catch (e) { exitFS(); err('서버 연결 실패. 다시 시도하세요.'); return; }
@@ -305,21 +325,29 @@ async function resumeGo() {
 function setRejoinUi() {   // 같은 태블릿에서 새로고침·튕김 후 다시 열었을 때
   document.querySelector('.row3').classList.add('hide');
   $('go').textContent = '이어서 작성하기';
-  err(REJ.sid + ' ' + REJ.name + ' 학생이 작성하던 답안이 있습니다.\n본인이면 아래 버튼을 누르세요. (화면 이탈 경고 1회를 사용한 것으로 기록됩니다)');
+  err(REJ.sid + ' ' + REJ.name + ' 학생이 작성하던 답안이 있습니다.\n본인이면 아래 버튼을 누르세요.\n' +
+    (CAMF ? '(카메라를 쓰다 종료된 것으로 보여 \'카메라 튕김\'으로 기록되며, 횟수 제한 안에서는 이탈 경고가 차감되지 않습니다)'
+          : '(화면 이탈 경고 1회를 사용한 것으로 기록됩니다)'));
   const b = document.createElement('button'); b.id = 'notme'; b.className = 'sub'; b.style.cssText = 'width:100%;margin-top:8px';
   b.textContent = '본인이 아니에요 (처음부터 입장)'; b.onclick = clearRejoin; $('go').after(b);
 }
 function clearRejoin() {   // 이어쓰기 정보를 지우고 처음 입장 화면으로
-  try { localStorage.removeItem('exam_' + EXAM); } catch (e) {}
-  REJ = null; err('');
+  try { localStorage.removeItem('exam_' + EXAM); localStorage.removeItem(camKey()); } catch (e) {}
+  REJ = null; CAMF = false; err('');
   document.querySelector('.row3').classList.remove('hide');
   $('go').textContent = '평가 시작하기'; if ($('notme')) $('notme').remove(); updEntry();
 }
 function restore(dr) {   // 저장된 답안·사진·이탈 기록 복원
   (dr.a || []).forEach((s, i) => { if (tas[i] && tas[i].restore) tas[i].restore(String(s || '')); });
   (dr.p || []).forEach((arr, i) => { if (!photos[i]) return; (arr || []).forEach(fid => photos[i].push({fid, url: PH})); if (phList[i]) drawPh(i); });
-  notes = (dr.n || []).slice(); notes.push('이어쓰기 재입장 ' + stamp(Date.now()));
-  v = Math.min(Number(dr.v) || 0, 1); if (v) $('warn').classList.remove('hide');   // 이탈 경고는 최대 1회 사용한 상태로 이어감
+  notes = (dr.n || []).filter(x => {   // 붙여넣기 요약 줄은 횟수만 이어받고 다시 만들어 붙임
+    const m = /^붙여넣기·드롭 시도 (\d+)회/.exec(x), b = /^한꺼번에 입력\(20자 초과\) (\d+)회/.exec(x);
+    if (m) { pasteN = Math.max(pasteN, Number(m[1])); return false; }
+    if (b) { bigN = Math.max(bigN, Number(b[1])); return false; }
+    return true;
+  });
+  notes.push('이어쓰기 재입장 ' + stamp(Date.now()));
+  v = Math.min(Number(dr.v) || 0, MAXV); if (v) showWarn();   // 이탈 경고 사용 횟수를 이어받음(최대 MAXV)
 }
 
 function tick() {
@@ -330,8 +358,9 @@ function tick() {
 
 /* ── 입력 보안 ── */
 const tas = [], photos = [], phList = [], phAdd = [], fmsg = []; let qlist = [], camStream = null, camQ = null, camReady = false;
-['copy','cut','paste','contextmenu','dragstart','drop'].forEach(t => document.addEventListener(t, e => e.preventDefault()));
-document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && 'cvxa'.includes(e.key.toLowerCase())) e.preventDefault(); });
+const bumpPaste = () => { const t = Date.now(); if (started && !locked && t - lastPaste > 400) pasteN++; lastPaste = t; };   // 한 번의 붙여넣기가 여러 이벤트로 와도 1회로 셈
+['copy','cut','paste','contextmenu','dragstart','drop'].forEach(t => document.addEventListener(t, e => { e.preventDefault(); if (t === 'paste' || t === 'drop') bumpPaste(); }));
+document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && 'cvxa'.includes(e.key.toLowerCase())) { e.preventDefault(); if (e.key.toLowerCase() === 'v') bumpPaste(); } });
 function render(j) {   // 문항별 입력칸(글/사진/파일) 생성
   qlist = j.questions || [];
   if (j.intro) { $('intro').textContent = j.intro; $('intro').classList.remove('hide'); }
@@ -355,9 +384,9 @@ function render(j) {   // 문항별 입력칸(글/사진/파일) 생성
       const c = document.createElement('div'); c.className = 'len'; c.textContent = '0자';
       let prev = '';
       t.restore = s => { t.value = s; prev = s; c.textContent = s.length.toLocaleString() + '자'; };   // 이어쓰기: 저장된 답안 복원(붙여넣기 방지 장치에 걸리지 않게 prev도 갱신)
-      t.addEventListener('beforeinput', e => { if (/Paste|Drop/.test(e.inputType || '')) e.preventDefault(); });
+      t.addEventListener('beforeinput', e => { if (/Paste|Drop/.test(e.inputType || '')) { e.preventDefault(); bumpPaste(); } });
       t.addEventListener('input', () => {   // 클립보드 등으로 한꺼번에 길게 들어오면 되돌림
-        if (t.value.length - prev.length > 20) t.value = prev;
+        if (t.value.length - prev.length > 20) { t.value = prev; if (started && !locked) bigN++; }
         prev = t.value; c.textContent = t.value.length.toLocaleString() + '자';
       });
       t.addEventListener('focus', () => {   // 키보드가 올라오면 아래 여백을 늘리고 입력칸을 화면 가운데로
@@ -461,7 +490,9 @@ async function addFiles(i, files) {
   }
 }
 
-/* ── 카메라 (페이지 안에서 직접 촬영: 앱 전환이 없어 이탈로 감지되지 않음) ── */
+/* ── 카메라 (페이지 안에서 직접 촬영: 앱 전환이 없어 이탈로 감지되지 않음) ──
+   오래된 태블릿의 튕김을 줄이려고 해상도·프레임을 낮췄습니다. 글씨가 흐리면 CAM_W/CAM_H를 올리세요. */
+const CAM_W = 1024, CAM_H = 768, CAM_FPS = 15, CAM_Q = 0.7;
 async function camPerm() {
   const s = await navigator.mediaDevices.getUserMedia({video: true, audio: false});
   s.getTracks().forEach(t => t.stop());
@@ -470,9 +501,10 @@ let camOpening = false;   // 카메라를 켜는 동안(권한 창 등)은 창 �
 async function openCam(i) {
   if (locked) return;
   camQ = i; $('cammsg').textContent = ''; $('cam').classList.remove('hide');
+  try { localStorage.setItem(camKey(), String(Date.now())); } catch (e) {}   // 카메라가 켜진 채 튕겼는지 알아내기 위한 표시
   camOpening = true;
   try {
-    camStream = await navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}, width: {ideal: 1280}}, audio: false});   // 해상도를 낮춰 튕김 방지
+    camStream = await navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}, width: {ideal: CAM_W}, height: {ideal: CAM_H}, frameRate: {ideal: CAM_FPS, max: CAM_FPS + 5}}, audio: false});
     $('camv').srcObject = camStream;
   } catch (e) { $('cammsg').textContent = '카메라를 열 수 없습니다. 권한을 확인하세요.'; }
   setTimeout(() => camOpening = false, 1500);
@@ -480,14 +512,16 @@ async function openCam(i) {
 function closeCam() {
   if (camStream) { camStream.getTracks().forEach(t => t.stop()); camStream = null; }
   $('camv').srcObject = null; $('cam').classList.add('hide'); camQ = null;
+  try { localStorage.removeItem(camKey()); } catch (e) {}   // 정상적으로 닫았으면 표시 삭제
 }
 $('camx').onclick = closeCam;
 $('camshot').onclick = async () => {
   const v = $('camv'), i = camQ; if (!camStream || !v.videoWidth || i == null) return;
-  const sc = Math.min(1, 1280 / Math.max(v.videoWidth, v.videoHeight)), c = document.createElement('canvas');
+  const sc = Math.min(1, CAM_W / Math.max(v.videoWidth, v.videoHeight)), c = document.createElement('canvas');
   c.width = Math.round(v.videoWidth * sc); c.height = Math.round(v.videoHeight * sc);
   c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
-  const url = c.toDataURL('image/jpeg', 0.7);
+  const url = c.toDataURL('image/jpeg', CAM_Q);
+  c.width = c.height = 1;   // 캔버스 메모리 바로 반환
   $('cammsg').textContent = '업로드 중…'; $('camshot').disabled = true;
   try {
     const j = await api({action:'photo', id:EXAM, sid:user.sid, token:user.token, q:qlist[i].no, data:url.split(',')[1]});
@@ -497,14 +531,18 @@ $('camshot').onclick = async () => {
   $('camshot').disabled = false;
 };
 
-/* ── 이탈 감지 (1회 경고 → 2회 즉시 잠금) ── */
-let ovT = null, dl = 0;
+/* ── 이탈 감지 (경고 MAXV회까지, 그다음 이탈은 즉시 잠금) ── */
+let ovT = null, dl = 0, leaveAt = 0, leaveIdx = -1;
 function leave(why) {
   if (!started || !armed || locked || busy || picking) return;   // picking: 파일 선택창이 열려 있는 동안은 감지하지 않음
   busy = true; v++; notes.push('이탈' + v + ': ' + why);   // busy: 복귀 전까지 중복 이벤트 무시
-  if (v >= 2) return finish('이탈강제');
+  if (v > MAXV) return finish('이탈강제');
+  const sec = WARN_SEC[v - 1] || WARN_SEC[WARN_SEC.length - 1];
+  leaveIdx = notes.length - 1; leaveAt = performance.now();
+  $('ovtxt').innerHTML = sec + '초 안에 화면 아무 곳이나 탭하면 복귀합니다.<br>(경고 ' + v + '/' + MAXV + '회) ' +
+    (v >= MAXV ? '이번이 마지막 경고입니다. 시간이 지나거나 다시 이탈하면 즉시 자동 제출·잠금됩니다.' : '시간이 지나면 즉시 자동 제출·잠금됩니다.');
   $('ovmsg').textContent = ''; $('ov').classList.remove('hide');
-  dl = performance.now() + 10000; tickOv(); ovT = setInterval(tickOv, 100);
+  dl = performance.now() + sec * 1000; tickOv(); ovT = setInterval(tickOv, 100);
 }
 function tickOv() {
   const r = Math.ceil((dl - performance.now()) / 1000);
@@ -514,7 +552,8 @@ function tickOv() {
 $('ov').onclick = async () => {
   if (performance.now() > dl) return;
   try { await enterFS(); } catch (e) { return $('ovmsg').textContent = '전체화면 복귀 실패. 다시 눌러 주세요.'; }
-  clearInterval(ovT); $('ov').classList.add('hide'); $('warn').classList.remove('hide');
+  clearInterval(ovT); $('ov').classList.add('hide'); showWarn();
+  if (leaveIdx >= 0 && notes[leaveIdx]) notes[leaveIdx] += ' [이탈 ' + ((performance.now() - leaveAt) / 1000).toFixed(1) + '초]';   // 얼마나 벗어나 있었는지 기록
   setTimeout(() => busy = false, 800);   // 복귀 직후 늦게 도착하는 이벤트 흡수
 };
 const fsChange = () => { if (!fsEl()) leave('전체화면 해제'); };
@@ -526,7 +565,7 @@ window.addEventListener('pagehide', () => {   // 새로고침·닫기: 현재 �
   if (!started) return;
   if (locked) { if (payload && !window._sent) navigator.sendBeacon(API_URL, JSON.stringify(payload)); return; }   // 제출 전송 중에 닫혀도 한 번 더 보냄
   locked = true;
-  notes.push('페이지 이탈/새로고침');
+  notes.push(camStream ? '카메라 사용 중 페이지 종료(추정)' : '페이지 이탈/새로고침');   // 카메라 표시(localStorage)는 그대로 둬서 다시 열 때 튕김으로 판단
   navigator.sendBeacon(API_URL, JSON.stringify(mk('이탈강제')));
 });
 
@@ -538,7 +577,7 @@ $('submit').onclick = () => {
 };
 $('no').onclick = () => $('cf').classList.add('hide');
 $('yes').onclick = () => finish('정상');
-const mk = kind => ({action:'submit', id:EXAM, sid:user.sid, name:user.name, token:user.token, answers:tas.map(t => t.value), photos:photos.map(a => a.map(x => x.fid)), kind, note:notes.join(' / ')});
+const mk = kind => ({action:'submit', id:EXAM, sid:user.sid, name:user.name, token:user.token, answers:tas.map(t => t.value), photos:photos.map(a => a.map(x => x.fid)), kind, note:noteStr()});
 
 async function finish(kind) {
   if (locked) return; locked = true; picking = false;
@@ -562,7 +601,7 @@ if (window.visualViewport) visualViewport.addEventListener('resize', () => {   /
 });
 function done() {
   window._sent = true;
-  try { localStorage.removeItem('exam_' + EXAM); } catch (e) {}   // 제출이 끝나면 이 태블릿의 이어쓰기 정보 삭제
+  try { localStorage.removeItem('exam_' + EXAM); localStorage.removeItem(camKey()); } catch (e) {}   // 제출이 끝나면 이 태블릿의 이어쓰기 정보 삭제
   exitFS();
   $('endmsg').textContent = {정상:'제출이 완료되었습니다. 수고했습니다.',
     마감자동:'마감 시간이 되어 작성 내용이 자동 제출되었습니다.',
