@@ -105,7 +105,12 @@ body.kb #pad{height:60vh}   /* 키보드가 올라와도 마지막 칸까지 스
   <p id="endmsg"></p>
   <button id="retry" class="hide">다시 전송</button>
 </div></div>
-
+<div id="v-qr" class="wrap hide"><div class="card" style="text-align:center">
+  <div class="sec">이어쓰기 QR</div>
+  <div id="qrwho" style="font-weight:800;font-size:20px"></div>
+  <img id="qrimg" alt="QR" style="width:min(86vw,60vh);height:auto;margin:12px auto">
+  <p class="muted">학생이 태블릿 카메라로 이 QR을 찍으면 이어쓰기가 시작됩니다. 한 번 쓰면 이 QR은 무효가 됩니다. 확인 후 이 탭을 닫아 주세요.</p>
+</div></div>
 <div id="cam" class="overlay hide">
   <video id="camv" autoplay playsinline muted></video>
   <p id="cammsg" style="min-height:24px;margin:8px 0 0"></p>
@@ -165,11 +170,18 @@ const sync = ms => { T.base = ms; T.t0 = performance.now(); };
 const now = () => T.base + (performance.now() - T.t0);
 const fmt = ms => { const s = Math.max(0, Math.floor(ms/1000)), h = Math.floor(s/3600), m = Math.floor(s%3600/60), x = s%60;
   return (h ? h+':' : '') + String(m).padStart(2,'0') + ':' + String(x).padStart(2,'0'); };
-const show = v => ['v-load','v-entry','v-exam','v-end'].forEach(i => $(i).classList.toggle('hide', i !== v));
+const show = v => ['v-load','v-entry','v-exam','v-end','v-qr'].forEach(i => $(i).classList.toggle('hide', i !== v));
 const api = async o => (await fetch(API_URL, {method:'POST', body:JSON.stringify(o)})).json();
 
 let cfg = null, entryTimer = null;
 (async () => {
+  const QR = new URLSearchParams(location.search).get('qr');
+  if (QR) {   // 교사용: 이어쓰기 QR을 크게 보여 주는 화면
+    if (QR.indexOf(location.origin + location.pathname + '?') !== 0 || !/[?&]r=/.test(QR)) return $('loadMsg').textContent = '올바르지 않은 QR 주소입니다.';
+    $('qrwho').textContent = new URLSearchParams(location.search).get('n') || '';
+    $('qrimg').src = 'https://api.qrserver.com/v1/create-qr-code/?size=600x600&margin=10&data=' + encodeURIComponent(QR);
+    return show('v-qr');
+  }
   if (!EXAM) return $('loadMsg').textContent = '주소에 시험 ID가 없습니다. 교사가 안내한 QR/주소로 접속하세요.';
   try {
     const j = await (await fetch(API_URL + '?action=info&id=' + encodeURIComponent(EXAM))).json();
