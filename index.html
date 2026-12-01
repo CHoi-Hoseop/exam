@@ -49,6 +49,7 @@ button:disabled{opacity:.45;box-shadow:none}
 #ov button{background:#fff;color:#b00;max-width:420px;width:100%;box-shadow:none}
 #fb{background:rgba(31,35,64,.97)}
 #fb h2{font-size:28px;margin:0 0 10px}
+#fbcnt{font-size:110px;font-weight:800;line-height:1.1}
 #fb button{background:#fff;color:var(--pri);max-width:420px;width:100%;box-shadow:none}
 .photos{display:flex;flex-wrap:wrap;gap:12px;margin:12px 0 4px}
 .ph{position:relative}
@@ -137,7 +138,9 @@ body.kb #pad{height:60vh}   /* 키보드가 올라와도 마지막 칸까지 스
 
 <div id="fb" class="overlay hide">
   <h2>전체화면으로 돌아가세요</h2>
-  <p>파일 선택이 끝났습니다. 15초 안에 아래 버튼을 눌러 주세요.<br>시간이 지나면 이탈로 기록됩니다.</p>
+  <p>파일 선택이 끝났습니다. 남은 시간 안에 <b>화면 아무 곳이나 탭</b>하세요.<br>시간이 지나면 이탈로 기록되어 경고가 차감됩니다.</p>
+  <div id="fbcnt">15</div>
+  <p id="fbup" style="min-height:24px;color:#c9ceff"></p>
   <button id="fbgo">전체화면 복귀</button>
 </div>
 
@@ -475,7 +478,8 @@ function drawPh(i) {
 }
 
 /* ── 사진첩 파일 선택 (선택창이 열려 있는 동안만 이탈 감지를 잠시 멈춤) ── */
-let pkT = null, fbT = null;
+let pkT = null, fbT = null, fbI = null, fbDl = 0;
+let upN = 0, lastUp = '';   // 사진 업로드 진행 수·마지막 결과('ok'/'fail') → 전체화면 복귀 안내 화면에 표시
 function startPick() { picking = true; clearTimeout(pkT); pkT = setTimeout(endPick, 120000); }   // 2분 안전장치
 function endPick() {
   clearTimeout(pkT);
@@ -486,13 +490,21 @@ function endPick() {
   }, 700);
 }
 window.addEventListener('focus', () => { if (picking) setTimeout(endPick, 1500); });
-function showFb() {
-  $('fb').classList.remove('hide'); clearTimeout(fbT);
-  fbT = setTimeout(() => { $('fb').classList.add('hide'); leave('파일 선택 후 전체화면 복귀 지연'); }, 15000);
+function showFb() {   // 사진 선택 후 전체화면이 풀려 있으면: 15초 카운트다운 + 업로드 상태 표시
+  $('fb').classList.remove('hide'); clearTimeout(fbT); clearInterval(fbI);
+  fbDl = performance.now() + 15000;
+  const tickFb = () => {
+    $('fbcnt').textContent = Math.max(0, Math.ceil((fbDl - performance.now()) / 1000));
+    $('fbup').textContent = upN > 0 ? '📤 사진 업로드 중… 복귀해도 업로드는 계속됩니다.'
+      : lastUp === 'ok' ? '✅ 사진 업로드 완료' : lastUp === 'fail' ? '⚠ 업로드 실패 — 복귀한 뒤 다시 선택하세요.' : '';
+  };
+  tickFb(); fbI = setInterval(tickFb, 200);
+  fbT = setTimeout(() => { clearInterval(fbI); $('fb').classList.add('hide'); leave('파일 선택 후 전체화면 복귀 지연'); }, 15000);
 }
-$('fbgo').onclick = async () => {
+$('fb').onclick = async () => {   // 화면 아무 곳이나 탭하면 복귀
+  if (performance.now() > fbDl) return;
   try { await enterFS(); } catch (e) { return; }
-  clearTimeout(fbT); $('fb').classList.add('hide');
+  clearTimeout(fbT); clearInterval(fbI); $('fb').classList.add('hide');
 };
 const stamp = ms => {
   if (!ms) return '알 수 없음';
@@ -534,20 +546,23 @@ async function shrink(f) {
 }
 async function addFiles(i, files) {
   const q = qlist[i], msg = fmsg[i];
-  for (const f of files) {
-    if (locked) return;
-    if (photos[i].length >= q.maxPhotos) { msg.textContent = '최대 ' + q.maxPhotos + '장까지 올릴 수 있습니다.'; break; }
-    if (!/^image\//.test(f.type)) { msg.textContent = '이미지 파일만 올릴 수 있습니다.'; continue; }
-    msg.textContent = '업로드 중…';
-    try {
-      const {url, th} = await shrink(f);
-      const j = await api({action:'photo', mode:'file', id:EXAM, sid:user.sid, token:user.token, q:q.no, lm:f.lastModified || 0, data:url.split(',')[1]});
-      if (!j.ok) throw 0;
-      photos[i].push({fid:j.fid, url:th}); drawPh(i);
-      notes.push('문항' + q.no + ' 파일 저장시각 ' + stamp(f.lastModified));
-      msg.textContent = '';
-    } catch (e) { msg.textContent = '업로드에 실패했습니다. 다시 선택하세요.'; }
-  }
+  upN++; lastUp = '';
+  try {
+    for (const f of files) {
+      if (locked) return;
+      if (photos[i].length >= q.maxPhotos) { msg.textContent = '최대 ' + q.maxPhotos + '장까지 올릴 수 있습니다.'; break; }
+      if (!/^image\//.test(f.type)) { msg.textContent = '이미지 파일만 올릴 수 있습니다.'; continue; }
+      msg.textContent = '업로드 중…';
+      try {
+        const {url, th} = await shrink(f);
+        const j = await api({action:'photo', mode:'file', id:EXAM, sid:user.sid, token:user.token, q:q.no, lm:f.lastModified || 0, data:url.split(',')[1]});
+        if (!j.ok) throw 0;
+        photos[i].push({fid:j.fid, url:th}); drawPh(i);
+        notes.push('문항' + q.no + ' 파일 저장시각 ' + stamp(f.lastModified));
+        msg.textContent = ''; lastUp = 'ok';
+      } catch (e) { msg.textContent = '업로드에 실패했습니다. 다시 선택하세요.'; lastUp = 'fail'; }
+    }
+  } finally { upN--; }
 }
 
 /* ── 카메라 (페이지 안에서 직접 촬영: 앱 전환이 없어 이탈로 감지되지 않음) ──
@@ -663,7 +678,7 @@ const mk = kind => ({action:'submit', id:EXAM, sid:user.sid, name:user.name, tok
 
 async function finish(kind) {
   if (locked) return; locked = true; picking = false;
-  clearInterval(tm); clearInterval(ovT); clearInterval(ds); clearTimeout(fbT); tas.forEach(t => t.disabled = true); phAdd.forEach(b => b && (b.disabled = true)); closeCam();
+  clearInterval(tm); clearInterval(ovT); clearInterval(ds); clearTimeout(fbT); clearInterval(fbI); tas.forEach(t => t.disabled = true); phAdd.forEach(b => b && (b.disabled = true)); closeCam();
   $('ov').classList.add('hide'); $('cf').classList.add('hide'); $('fb').classList.add('hide');
   payload = mk(kind); window._kind = kind; show('v-end'); send();
 }
