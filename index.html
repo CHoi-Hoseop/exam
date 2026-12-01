@@ -122,8 +122,9 @@ body.kb #pad{height:60vh}   /* 키보드가 올라와도 마지막 칸까지 스
 </div></div>
 <div id="cam" class="overlay hide">
   <video id="camv" autoplay playsinline muted></video>
+  <img id="camimg" class="hide" alt="촬영한 사진" style="max-width:100%;max-height:68dvh;border-radius:16px;background:#000">
   <p id="cammsg" style="min-height:24px;margin:8px 0 0"></p>
-  <div class="bt"><button id="camshot">📸 촬영</button><button id="camx" class="sub">취소</button></div>
+  <div class="bt"><button id="camshot">📸 촬영</button><button id="camre" class="sub hide">🔄 다시 촬영</button><button id="camx" class="sub">취소</button></div>
 </div>
 
 <div id="ov" class="overlay hide">
@@ -498,19 +499,38 @@ const stamp = ms => {
   const d = new Date(ms), p = n => String(n).padStart(2, '0');
   return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
 };
-function shrink(f) {   // 긴 변 1600px, JPEG로 줄여서 업로드 용량 절약
-  return new Promise((res, rej) => {
+/* 사진 목록에는 '작은 미리보기'만 보관합니다. (예전에는 원본 크기 사진을 그대로 들고 있어서 사진이 늘수록 메모리를 많이 썼음) */
+const THUMB = 240;
+function thumbOf(src, w, h) {
+  const sc = Math.min(1, THUMB / Math.max(w, h)), t = document.createElement('canvas');
+  t.width = Math.max(1, Math.round(w * sc)); t.height = Math.max(1, Math.round(h * sc));
+  t.getContext('2d').drawImage(src, 0, 0, t.width, t.height);
+  const u = t.toDataURL('image/jpeg', 0.6); t.width = t.height = 1; return u;
+}
+/* 사진첩 사진 줄이기: 긴 변 약 1600px JPEG. 휴대폰 사진(1200만 화소)을 통째로 펼치면 한 장에 약 48MB를 쓰므로,
+   큰 사진은 처음부터 작게 읽고(createImageBitmap) 안 되는 브라우저는 예전 방식으로 읽습니다. 다 쓴 그림·캔버스는 바로 해제합니다. */
+async function shrink(f) {
+  let src = null, w = 0, h = 0, rel = () => {};
+  if (f.size > 1500000 && window.createImageBitmap) {
+    try {
+      const bm = await createImageBitmap(f, {resizeWidth: 1600, resizeQuality: 'medium', imageOrientation: 'from-image'});
+      src = bm; w = bm.width; h = bm.height; rel = () => { try { bm.close(); } catch (e) {} };
+    } catch (e) { src = null; }
+  }
+  if (!src) {
     const u = URL.createObjectURL(f), im = new Image();
-    im.onload = () => {
-      const sc = Math.min(1, 1600 / Math.max(im.width, im.height)), c = document.createElement('canvas');
-      c.width = Math.round(im.width * sc); c.height = Math.round(im.height * sc);
-      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
-      g.drawImage(im, 0, 0, c.width, c.height);
-      URL.revokeObjectURL(u); res(c.toDataURL('image/jpeg', 0.75));
-    };
-    im.onerror = () => { URL.revokeObjectURL(u); rej(new Error('img')); };
-    im.src = u;
-  });
+    try { await new Promise((res, rej) => { im.onload = res; im.onerror = () => rej(new Error('img')); im.src = u; }); }
+    catch (e) { URL.revokeObjectURL(u); throw e; }
+    src = im; w = im.width; h = im.height; rel = () => { URL.revokeObjectURL(u); im.src = ''; };
+  }
+  try {
+    const sc = Math.min(1, 1600 / Math.max(w, h)), c = document.createElement('canvas');
+    c.width = Math.round(w * sc); c.height = Math.round(h * sc);
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(src, 0, 0, c.width, c.height);
+    const url = c.toDataURL('image/jpeg', 0.75), th = thumbOf(c, c.width, c.height);
+    c.width = c.height = 1; return {url, th};
+  } finally { rel(); }
 }
 async function addFiles(i, files) {
   const q = qlist[i], msg = fmsg[i];
@@ -520,10 +540,10 @@ async function addFiles(i, files) {
     if (!/^image\//.test(f.type)) { msg.textContent = '이미지 파일만 올릴 수 있습니다.'; continue; }
     msg.textContent = '업로드 중…';
     try {
-      const url = await shrink(f);
+      const {url, th} = await shrink(f);
       const j = await api({action:'photo', mode:'file', id:EXAM, sid:user.sid, token:user.token, q:q.no, lm:f.lastModified || 0, data:url.split(',')[1]});
       if (!j.ok) throw 0;
-      photos[i].push({fid:j.fid, url}); drawPh(i);
+      photos[i].push({fid:j.fid, url:th}); drawPh(i);
       notes.push('문항' + q.no + ' 파일 저장시각 ' + stamp(f.lastModified));
       msg.textContent = '';
     } catch (e) { msg.textContent = '업로드에 실패했습니다. 다시 선택하세요.'; }
@@ -541,6 +561,8 @@ let camOpening = false;   // 카메라를 켜는 동안(권한 창 등)은 창 �
 async function openCam(i) {
   if (locked) return;
   lockOri();   // 카메라를 켜기 직전에 방향을 한 번 더 고정
+  camPend = null; $('camimg').classList.add('hide'); $('camv').classList.remove('hide'); $('camre').classList.add('hide');
+  $('camshot').textContent = '📸 촬영'; $('camshot').disabled = false; $('camx').disabled = false;
   camQ = i; $('cammsg').textContent = ''; $('cam').classList.remove('hide');
   try { localStorage.setItem(camKey(), String(Date.now())); } catch (e) {}   // 카메라가 켜진 채 튕겼는지 알아내기 위한 표시
   camOpening = true;
@@ -551,27 +573,45 @@ async function openCam(i) {
   } catch (e) { $('cammsg').textContent = '카메라를 열 수 없습니다. 권한을 확인하세요.'; }
   setTimeout(() => camOpening = false, 1500);
 }
-function closeCam() {
+function camStop() {   // 카메라만 끔 (화면은 그대로)
   if (camStream) { camStream.getTracks().forEach(t => t.stop()); camStream = null; }
-  $('camv').srcObject = null; $('cam').classList.add('hide'); camQ = null;
-  try { localStorage.removeItem(camKey()); } catch (e) {}   // 정상적으로 닫았으면 표시 삭제
+  try { localStorage.removeItem(camKey()); } catch (e) {}   // 카메라가 꺼졌으니 '카메라 사용 중' 표시 삭제
+}
+function closeCam() {
+  camStop(); camPend = null;
+  const v = $('camv'); v.srcObject = null; v.classList.remove('hide');
+  $('camimg').classList.add('hide'); $('camimg').removeAttribute('src'); $('camre').classList.add('hide');
+  $('camshot').textContent = '📸 촬영'; $('camshot').disabled = false; $('camx').disabled = false;
+  $('cam').classList.add('hide'); camQ = null;
 }
 $('camx').onclick = closeCam;
+let camPend = null;   // 촬영은 됐지만 아직 업로드가 안 된 사진 {b64, th}
 $('camshot').onclick = async () => {
-  const v = $('camv'), i = camQ; if (!camStream || !v.videoWidth || i == null) return;
-  const sc = Math.min(1, CAM_W / Math.max(v.videoWidth, v.videoHeight)), c = document.createElement('canvas');
-  c.width = Math.round(v.videoWidth * sc); c.height = Math.round(v.videoHeight * sc);
-  c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
-  const url = c.toDataURL('image/jpeg', CAM_Q);
-  c.width = c.height = 1;   // 캔버스 메모리 바로 반환
-  $('cammsg').textContent = '업로드 중…'; $('camshot').disabled = true;
+  const i = camQ; if (i == null) return;
+  if (!camPend) {   // ① 촬영: 찍은 사진을 정지 화면으로 보여 주고 카메라를 바로 끔 (업로드 중에 카메라가 계속 움직이면 안 찍힌 줄 알기 쉽고, 메모리도 더 씀)
+    const v = $('camv'); if (!camStream || !v.videoWidth) return;
+    const sc = Math.min(1, CAM_W / Math.max(v.videoWidth, v.videoHeight)), c = document.createElement('canvas');
+    c.width = Math.round(v.videoWidth * sc); c.height = Math.round(v.videoHeight * sc);
+    c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+    const url = c.toDataURL('image/jpeg', CAM_Q), th = thumbOf(c, c.width, c.height);
+    c.width = c.height = 1;   // 캔버스 메모리 바로 반환
+    camPend = {b64: url.split(',')[1], th};
+    $('camimg').src = url; $('camimg').classList.remove('hide'); v.classList.add('hide'); v.srcObject = null;
+    camStop();
+  }
+  // ② 업로드: 실패하면 같은 사진으로 [다시 업로드] 하거나 [다시 촬영]
+  $('camre').classList.add('hide'); $('camshot').disabled = true; $('camx').disabled = true;
+  $('cammsg').textContent = '✅ 촬영되었습니다. 업로드 중… 잠시만 기다려 주세요.';
   try {
-    const j = await api({action:'photo', id:EXAM, sid:user.sid, token:user.token, q:qlist[i].no, data:url.split(',')[1]});
+    const j = await api({action:'photo', id:EXAM, sid:user.sid, token:user.token, q:qlist[i].no, data:camPend.b64});
     if (!j.ok) throw 0;
-    photos[i].push({fid:j.fid, url}); drawPh(i); closeCam();
-  } catch (e) { $('cammsg').textContent = '업로드에 실패했습니다. 다시 촬영하세요.'; }
-  $('camshot').disabled = false;
+    photos[i].push({fid:j.fid, url:camPend.th}); drawPh(i); closeCam();
+  } catch (e) {
+    $('cammsg').textContent = '촬영은 되었지만 업로드에 실패했습니다. 네트워크를 확인하고 [다시 업로드] 또는 [다시 촬영]을 누르세요.';
+    $('camshot').textContent = '⬆ 다시 업로드'; $('camshot').disabled = false; $('camx').disabled = false; $('camre').classList.remove('hide');
+  }
 };
+$('camre').onclick = () => openCam(camQ);   // 다시 촬영: 카메라를 새로 켬
 
 /* ── 이탈 감지 (경고 MAXV회까지, 그다음 이탈은 즉시 잠금) ── */
 let ovT = null, dl = 0, leaveAt = 0, leaveIdx = -1;
