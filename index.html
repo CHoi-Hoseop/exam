@@ -78,6 +78,15 @@ body.kb #pad{height:60vh}   /* 키보드가 올라와도 마지막 칸까지 스
       <div><label for="nm">이름</label><input id="nm" autocomplete="off"></div>
       <div><label for="pin">입장 PIN (칠판 안내, 4자리)</label><input id="pin" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off"></div>
     </div>
+    <div style="margin-top:14px"><label>화면 방향 (시작하면 이 방향으로 고정됩니다)</label>
+      <div style="display:flex;gap:10px"><button type="button" id="oriP" style="flex:1">📱 세로</button><button type="button" id="oriL" style="flex:1">🖥 가로</button></div>
+      <div class="muted" style="margin-top:6px">선택한 방향으로 태블릿을 든 뒤 시작하세요. 시작한 뒤에는 태블릿을 돌려도 화면과 카메라가 바뀌지 않습니다.</div></div>
+    <div id="brw" class="hide" style="margin-top:14px;padding:14px 16px;border-radius:14px;background:#fff4e5;border:1.5px solid #f59e0b;color:#5b3a00">
+      <b>Chrome(크롬)으로 열어 주세요.</b><br>
+      <span style="font-size:14px">지금 브라우저에서는 평가를 시작할 수 없습니다. 아래 버튼을 눌러 Chrome으로 다시 여세요.</span>
+      <a id="chromego" style="display:block;margin-top:10px;padding:13px;border-radius:12px;background:#5b5bf0;color:#fff;font-weight:800;text-align:center;text-decoration:none">Chrome으로 열기</a>
+      <div class="muted" style="margin-top:8px;color:#7a5a20">버튼이 안 되면 교사에게 문의하세요. (태블릿 설정 → 앱 → 기본 앱 → 브라우저 앱 → Chrome)</div>
+    </div>
     <div class="err" id="err"></div>
     <button id="go">평가 시작하기</button>
     <p class="muted" id="rule" style="margin-top:12px"></p>
@@ -149,6 +158,17 @@ const API_URL = 'https://script.google.com/macros/s/AKfycbywLyrrZjUaalJDb2GmoGvu
    WARN_SEC: 경고 순서별 복귀 제한 시간(초). 1번째 10초, 2번째 5초 (1회짜리 시험은 10초만 사용). */
 let MAXV = 1; const WARN_SEC = [10, 5];
 
+/* ── Chrome 확인 ──
+   웹페이지가 브라우저를 강제로 바꿀 수는 없어서, 안드로이드에서 크롬이 아닌 브라우저(삼성 인터넷 등)로 열리면
+   [Chrome으로 열기] 버튼을 보여 주고 시작을 막습니다. 막지 않고 안내만 하려면 REQUIRE_CHROME을 false로 바꾸세요.
+   (아이패드·컴퓨터는 이 검사에 걸리지 않습니다) */
+const REQUIRE_CHROME = true;
+const UA = navigator.userAgent || '';
+const NEED_CHROME = REQUIRE_CHROME && /Android/i.test(UA) &&
+  !(/Chrome\//.test(UA) && !/SamsungBrowser|EdgA|OPR\/|OPT\/|Whale|NAVER|KAKAOTALK|DaumApps|DuckDuckGo|Firefox|UCBrowser|; wv\)/i.test(UA));
+const chromeUrl = () => 'intent://' + location.host + location.pathname + location.search + '#Intent;scheme=' + location.protocol.replace(':', '') +
+  ';package=com.android.chrome;S.browser_fallback_url=' + encodeURIComponent('https://play.google.com/store/apps/details?id=com.android.chrome') + ';end';
+
 const $ = i => document.getElementById(i);
 const EXAM = new URLSearchParams(location.search).get('id');
 const RES = new URLSearchParams(location.search).get('r');   // 이어쓰기 코드 (교사가 보여 주는 QR에 들어 있음)
@@ -203,6 +223,7 @@ let cfg = null, entryTimer = null;
     const j = await (await fetch(API_URL + '?action=info&id=' + encodeURIComponent(EXAM))).json();
     if (!j.ok) return $('loadMsg').textContent = CODES[j.code] || '시험 정보를 불러올 수 없습니다.';
     cfg = j; sync(j.now); $('title').textContent = j.title; show('v-entry');
+    if (NEED_CHROME) { $('brw').classList.remove('hide'); $('chromego').href = chromeUrl(); }
     MAXV = [1, 2, 3].includes(Number(j.maxv)) ? Number(j.maxv) : 1; setRule();   // 시험별 경고 횟수 (서버 미응답이면 1회)
     if (!RES) {   // 이 태블릿에서 3시간 안에 작성하던 답안이 있으면 이어쓰기 화면
       try { const s = JSON.parse(localStorage.getItem('exam_' + EXAM) || 'null'); if (s && Date.now() - s.t < 10800000) REJ = s; } catch (e) {}
@@ -220,6 +241,7 @@ function winFor() {   // 학생이 고른 학년·반에 맞는 시간 (없으�
 }
 function updEntry() {
   const n = now(), st = $('status'), go = $('go'), w = winFor();
+  if (NEED_CHROME) { st.textContent = 'Chrome에서 열어 주세요'; go.disabled = true; return; }
   if (RES || REJ) { st.textContent = '이어쓰기'; go.disabled = false; return; }   // 반·시간 확인은 서버가 함
   if (cfg.sched && Object.keys(cfg.sched).length && !($('sg').value && $('sc').value)) { st.textContent = '학년·반을 선택하면 시간이 표시됩니다'; go.disabled = true; }
   else if (w.open && n < w.open) { st.textContent = '오픈까지 ' + fmt(w.open - n); go.disabled = true; }
@@ -234,11 +256,25 @@ async function enterFS() {
   if (!f) throw 'NOFS';   // 이 브라우저(앱)는 전체화면 기능 자체가 없음
   await f.call(el); await new Promise(r => setTimeout(r, 100));
   if (!fsEl()) throw 0;
+  lockOri();
 }
+/* 화면 방향 고정: 카메라를 켠 채 태블릿이 회전하면 카메라가 다시 설정되며 튕길 수 있어, 전체화면에 들어갈 때의 방향(가로/세로)으로 고정합니다.
+   안드로이드 크롬은 전체화면일 때만 허용하며, 전체화면이 끝나면 자동으로 풀립니다. 지원하지 않는 기기에서는 조용히 넘어갑니다. */
+let ORI = (window.matchMedia && matchMedia('(orientation: landscape)').matches) ? 'landscape' : 'portrait';   // 학생이 입장 화면에서 고른 방향 (처음엔 지금 방향)
+try { const s = localStorage.getItem('ori'); if (s === 'portrait' || s === 'landscape') ORI = s; } catch (e) {}   // 튕긴 뒤 다시 열어도 같은 방향
+function setOri(o) {
+  ORI = o; try { localStorage.setItem('ori', o); } catch (e) {}
+  $('oriP').classList.toggle('sub', o !== 'portrait'); $('oriL').classList.toggle('sub', o !== 'landscape');
+}
+function lockOri() {
+  try { const o = screen.orientation; if (o && o.lock) o.lock(ORI).catch(() => {}); } catch (e) {}
+}
+function unlockOri() { try { screen.orientation.unlock(); } catch (e) {} }
+$('oriP').onclick = () => setOri('portrait'); $('oriL').onclick = () => setOri('landscape'); setOri(ORI);
 const fsMsg = e => e === 'NOFS'
   ? '이 브라우저(카카오톡·네이버 등 앱 안의 화면 포함)는 전체화면을 지원하지 않습니다.\nChrome(안드로이드)·Safari(아이패드)에서 주소를 직접 열어 주세요.'
   : '전체화면으로 바뀌지 않았습니다.\n주소창 근처에 허용 안내가 뜨면 [허용]을 누르고, 평가 시작하기를 다시 눌러 주세요.';
-function exitFS() { try { (document.exitFullscreen || document.webkitExitFullscreen).call(document); } catch (e) {} }
+function exitFS() { unlockOri(); try { (document.exitFullscreen || document.webkitExitFullscreen).call(document); } catch (e) {} }
 
 /* ── 입장 ── */
 let user = null, started = false, armed = false, locked = false, busy = false, picking = false;
@@ -504,11 +540,13 @@ async function camPerm() {
 let camOpening = false;   // 카메라를 켜는 동안(권한 창 등)은 창 이탈로 보지 않음
 async function openCam(i) {
   if (locked) return;
+  lockOri();   // 카메라를 켜기 직전에 방향을 한 번 더 고정
   camQ = i; $('cammsg').textContent = ''; $('cam').classList.remove('hide');
   try { localStorage.setItem(camKey(), String(Date.now())); } catch (e) {}   // 카메라가 켜진 채 튕겼는지 알아내기 위한 표시
   camOpening = true;
   try {
-    camStream = await navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}, width: {ideal: CAM_W}, height: {ideal: CAM_H}, frameRate: {ideal: CAM_FPS, max: CAM_FPS + 5}}, audio: false});
+    const pt = ORI === 'portrait';   // 고른 방향에 맞춰 가로·세로 크기를 요청 (회전하며 다시 설정되는 일을 줄임)
+    camStream = await navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}, width: {ideal: pt ? CAM_H : CAM_W}, height: {ideal: pt ? CAM_W : CAM_H}, frameRate: {ideal: CAM_FPS, max: CAM_FPS + 5}}, audio: false});
     $('camv').srcObject = camStream;
   } catch (e) { $('cammsg').textContent = '카메라를 열 수 없습니다. 권한을 확인하세요.'; }
   setTimeout(() => camOpening = false, 1500);
