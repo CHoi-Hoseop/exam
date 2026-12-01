@@ -91,6 +91,7 @@ body.kb #pad{height:60vh}   /* 키보드가 올라와도 마지막 칸까지 스
     <div class="err" id="err"></div>
     <button id="go">평가 시작하기</button>
     <p class="muted" id="rule" style="margin-top:12px"></p>
+    <p class="muted hide" id="dbg" style="margin-top:12px;word-break:break-all;color:#0a7a2f"></p>
   </div>
 </div>
 
@@ -121,6 +122,7 @@ body.kb #pad{height:60vh}   /* 키보드가 올라와도 마지막 칸까지 스
   <img id="qrimg" alt="QR" style="width:min(86vw,60vh);height:auto;margin:12px auto">
   <p class="muted">학생이 태블릿 카메라로 이 QR을 찍으면 이어쓰기가 시작됩니다. 한 번 쓰면 이 QR은 무효가 됩니다. 확인 후 이 탭을 닫아 주세요.</p>
 </div></div>
+<div id="dbgbar" class="hide" style="position:fixed;left:6px;bottom:6px;z-index:200;background:rgba(0,0,0,.75);color:#7CFC9A;font-size:12px;padding:4px 8px;border-radius:8px"></div>
 <div id="cam" class="overlay hide">
   <video id="camv" autoplay playsinline muted></video>
   <img id="camimg" class="hide" alt="촬영한 사진" style="max-width:100%;max-height:68dvh;border-radius:16px;background:#000">
@@ -167,9 +169,14 @@ let MAXV = 1; const WARN_SEC = [10, 5];
    [Chrome으로 열기] 버튼을 보여 주고 시작을 막습니다. 막지 않고 안내만 하려면 REQUIRE_CHROME을 false로 바꾸세요.
    (아이패드·컴퓨터는 이 검사에 걸리지 않습니다) */
 const REQUIRE_CHROME = true;
-const UA = navigator.userAgent || '';
-const NEED_CHROME = REQUIRE_CHROME && /Android/i.test(UA) &&
-  !(/Chrome\//.test(UA) && !/SamsungBrowser|EdgA|OPR\/|OPT\/|Whale|NAVER|KAKAOTALK|DaumApps|DuckDuckGo|Firefox|UCBrowser|; wv\)/i.test(UA));
+const UA = navigator.userAgent || '', PF = navigator.platform || '';
+/* 태블릿의 삼성 인터넷은 '데스크톱 사이트' 모드가 기본이라 주소(UA)에 Android가 빠질 수 있습니다.
+   그래서 ① 삼성 인터넷이면 무조건, ② Android이거나 기기 플랫폼이 안드로이드 계열(Linux arm)이면서 크롬이 아닌 브라우저를 '크롬 필요'로 봅니다. */
+const ANDROIDISH = /Android/i.test(UA) || /^Linux (arm|aarch)/i.test(PF) || (/Linux/i.test(PF) && navigator.maxTouchPoints > 1);
+const IS_CHROME = /Chrome\//.test(UA) && !/SamsungBrowser|EdgA|Edg\/|OPR\/|OPT\/|Whale|NAVER|KAKAOTALK|DaumApps|DuckDuckGo|Firefox|UCBrowser|; wv\)/i.test(UA);
+const NEED_CHROME = REQUIRE_CHROME && (/SamsungBrowser/i.test(UA) || (ANDROIDISH && !IS_CHROME));
+const DBG = new URLSearchParams(location.search).get('dbg');   // 주소 끝에 &dbg=1 을 붙이면 브라우저 정보를 화면에 표시 (현장 확인용)
+let LOCKRES = '대기';
 const chromeUrl = () => 'intent://' + location.host + location.pathname + location.search + '#Intent;scheme=' + location.protocol.replace(':', '') +
   ';package=com.android.chrome;S.browser_fallback_url=' + encodeURIComponent('https://play.google.com/store/apps/details?id=com.android.chrome') + ';end';
 
@@ -228,6 +235,7 @@ let cfg = null, entryTimer = null;
     if (!j.ok) return $('loadMsg').textContent = CODES[j.code] || '시험 정보를 불러올 수 없습니다.';
     cfg = j; sync(j.now); $('title').textContent = j.title; show('v-entry');
     if (NEED_CHROME) { $('brw').classList.remove('hide'); $('chromego').href = chromeUrl(); }
+    if (DBG) { $('dbg').classList.remove('hide'); $('dbg').textContent = '[확인용] 크롬 필요=' + NEED_CHROME + ' / 플랫폼=' + PF + ' / 터치=' + navigator.maxTouchPoints + ' / 방향고정 지원=' + !!(screen.orientation && screen.orientation.lock) + ' / UA=' + UA; }
     MAXV = [1, 2, 3].includes(Number(j.maxv)) ? Number(j.maxv) : 1; setRule();   // 시험별 경고 횟수 (서버 미응답이면 1회)
     if (!RES) {   // 이 태블릿에서 3시간 안에 작성하던 답안이 있으면 이어쓰기 화면
       try { const s = JSON.parse(localStorage.getItem('exam_' + EXAM) || 'null'); if (s && Date.now() - s.t < 10800000) REJ = s; } catch (e) {}
@@ -271,7 +279,15 @@ function setOri(o) {
   $('oriP').classList.toggle('sub', o !== 'portrait'); $('oriL').classList.toggle('sub', o !== 'landscape');
 }
 function lockOri() {
-  try { const o = screen.orientation; if (o && o.lock) o.lock(ORI).catch(() => {}); } catch (e) {}
+  try {
+    const o = screen.orientation;
+    if (!o || !o.lock) { LOCKRES = '이 브라우저는 방향 고정 미지원'; dbgShow(); return; }
+    o.lock(ORI).then(() => { LOCKRES = '성공(' + ORI + ')'; dbgShow(); }).catch(e => { LOCKRES = '실패:' + (e && e.name || e); dbgShow(); });
+  } catch (e) { LOCKRES = '오류'; dbgShow(); }
+}
+function dbgShow() {   // &dbg=1 일 때만: 화면 아래 구석에 방향 고정 결과를 표시
+  if (!DBG) return; const d = $('dbgbar'); d.classList.remove('hide');
+  d.textContent = '방향고정: ' + LOCKRES + ' | 전체화면: ' + (fsEl() ? '예' : '아니오') + ' | 현재: ' + ((screen.orientation && screen.orientation.type) || '?');
 }
 function unlockOri() { try { screen.orientation.unlock(); } catch (e) {} }
 $('oriP').onclick = () => setOri('portrait'); $('oriL').onclick = () => setOri('landscape'); setOri(ORI);
